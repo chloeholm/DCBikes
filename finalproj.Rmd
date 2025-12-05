@@ -1,0 +1,191 @@
+---
+title: "final project"
+author: "Chloe Holm"
+date: "2025-11-05"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Introduction
+```{r cars}
+library(readr)
+bikes <- read_csv("day.csv")
+```
+Data preparation
+```{r}
+library(dplyr)
+glimpse(bikes)
+seasonmap <- c("winter", "spring", "summer", "fall")
+bikes$season <- factor(seasonmap[bikes$season], levels = seasonmap)
+
+bikes$yr <- as.numeric(as.character(bikes$yr))
+bikes$yr <- bikes$yr + 1
+yrmap <- c("2011", "2012")
+bikes$yr <- factor(yrmap[bikes$yr], levels = yrmap)
+
+bikes$holiday <- as.numeric(as.character(bikes$holiday))
+bikes$holiday <- bikes$holiday + 1
+holidaymap <- c("nonholiday", "holiday")
+bikes$holiday <- factor(holidaymap[bikes$holiday], levels = holidaymap)
+
+bikes$weekday <- as.numeric(as.character(bikes$weekday))
+bikes$weekday <- bikes$weekday + 1
+weekdaymap <- c("sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday")
+bikes$weekday <- factor(weekdaymap[bikes$weekday], levels = weekdaymap)
+
+bikes$workingday <- as.numeric(as.character(bikes$workingday))
+bikes$workingday <- bikes$workingday + 1
+workingdaymap <- c("no", "work")
+bikes$workingday <- factor(workingdaymap[bikes$workingday], levels = workingdaymap)
+bikes$mnth <- as.factor(bikes$mnth)
+
+weathersitmap <- c("clear", "cloudy", "light", "heavy")
+bikes$weathersit <- factor(weathersitmap[bikes$weathersit], levels = weathersitmap)
+
+bikes$temp <- bikes$temp*41
+bikes$atemp <- bikes$atemp*50
+bikes$hum <- bikes$hum*100
+bikes$windspeed <- bikes$windspeed*67
+
+```
+
+data exploration
+```{r}
+library(ggplot2)
+library(purrr)
+ggplot(data=bikes,
+       aes(x=dteday,y=cnt)) +
+  geom_point() +
+  labs(title = "overall bike rental count over time")
+
+library(dplyr)
+groupvars <- c("season", "workingday", "weekday", "yr", "mnth", "weathersit")
+
+means <- map(groupvars, function(var) {
+  bikes %>%
+    group_by(.data[[var]]) %>%
+    summarise(meancnt = mean(cnt))
+})
+
+numvars <- bikes %>%
+  dplyr::select(where(is.numeric)) %>%
+  names()
+
+plots <- map(numvars, function(var) {
+  ggplot(bikes, aes(x = .data[[var]], y = cnt)) +
+    geom_point(alpha = 0.7) +
+    labs(x = var, y = "Bike Count",
+         title = paste("Bike Count by", var)) +
+    theme_minimal()
+})
+
+plots
+
+
+
+bikes %>% 
+  dplyr::select(where(is.numeric)) %>% 
+  map(mean)   
+
+catvars <- bikes %>%
+  dplyr::select(where(is.factor)) %>%
+  names()
+
+plots <- map(catvars, function(var) {
+  ggplot(bikes, aes(x = .data[[var]], y = cnt)) +
+    geom_boxplot(alpha = 0.7) +
+    labs(x = var, y = "Bike Count",
+         title = paste("Bike Count by", var)) +
+    theme_minimal()
+})
+
+plots
+
+ggplot(data = bikes) + 
+  geom_boxplot(aes(y = cnt))
+summary(bikes$cnt)
+ggplot(data = bikes) + 
+  geom_boxplot(aes(y = temp))
+summary(bikes$temp)
+```
+
+
+
+model building: standard linear model (old)
+
+```{r}
+library(regclass)
+library(dplyr)
+bikesnew <- bikes %>% 
+  dplyr::select(-dteday, -casual, -registered, -workingday, -atemp, -instant)
+```
+
+```{r}
+mod <- lm(cnt~ . , bikesnew)
+summary(mod)
+VIF(mod) 
+
+mod_quad <- lm(cnt ~. + I(temp^(1/2)), bikesnew)
+anova(mod,mod_quad)
+
+library(MASS)
+bc <- boxcox(mod)
+bc$x[which.max(bc$y)]
+
+mod_max <- lm(cnt^(.787878) ~ .*. + I(temp^(1/2)),bikesnew)
+mod_best <- step(mod_max,direction="both")
+summary(mod_best)
+
+library(lmtest)
+bptest(mod_best)
+plot(mod_best,1)
+ks.test(rstandard(mod_best),"pnorm")
+plot(mod_best,2)
+```
+
+model building: poisson  model (old)
+```{r}
+mod_pois <- glm(cnt ~ .*. + I(temp^(1/2)) - mnth*season -mnth*holiday -weathersit*mnth - holiday*weekday -holiday*weathersit -weekday*weathersit, bikesnew,
+                family = poisson())
+
+mod_poisb <- step(mod_pois,direction="both")
+summary(mod_poisb)
+```
+
+```{r}
+summary(mod_poisb) 
+library(equatiomatic)
+extract_eq(mod_poisb)
+extract_eq(mod_poisb, use_coefs = TRUE)
+
+library(lmtest)
+ks.test(rstandard(mod_poisb),"pnorm")
+plot(mod_poisb,2) 
+plot(fitted(mod_poisb),residuals.glm(mod_poisb,type="pearson"))
+
+```
+
+model building: negative binomial linear model (correct)
+```{r}
+mod_nb <- glm.nb(cnt ~ .*. + I(temp^(1/2)) - mnth*weathersit - holiday*weekday - holiday*weathersit - season*mnth -weekday*weathersit -holiday*mnth,bikesnew)
+mod_nbb <- step(mod_nb,direction="both")
+summary(mod_nbb)
+```
+
+```{r}
+summary(mod_nbb) 
+
+library(lmtest)
+plot(fitted(mod_nbb),residuals.glm(mod_nbb,type="pearson"))
+ks.test(rstandard(mod_nbb),"pnorm")
+plot(mod_nbb,2)
+
+df <- summary(mod_nbb)$df.null - summary(mod_nbb)$df.residual
+chi2 <- summary(mod_nbb)$null - summary(mod_nbb)$deviance
+chi2
+pchisq(chi2,df,lower.tail=FALSE)
+```
+
